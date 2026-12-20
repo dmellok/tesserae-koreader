@@ -184,4 +184,12 @@ function Frame.rotation_for(native_w, native_h, screen_w, screen_h)
     return 0
 end
 
+--- The packed frame's pixel under screen point (x, y). A buffer turned by 90
+-- shows its pixel (bx, by) at screen (by, native_w - 1 - bx): KOReader's blit
+-- buffer rotation 1, see BB:getPhysicalCoordinates.
+function Frame.frame_point(x, y, rotate, native_w)
+    if rotate ~= 90 then return x, y end
+    return native_w - 1 - y, x
+end
+
 return Frame

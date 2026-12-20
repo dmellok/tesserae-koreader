@@ -61,10 +61,12 @@ A colour reader paired with an earlier version of this plugin is registered with
 Each wake:
 
 1. `POST /api/v1/device/<id>/status` with the battery level. The answer carries the interval and, when a lineup or quiet window is near, the exact time to wake. A greyscale reader also advertises frame patches here, and the answer carries the pending patch for the frame on screen, if there is one.
-2. Apply that patch: download its changed rectangles, copy them into a copy of the frame kept on the reader (the kept frame itself stays as downloaded, since every patch is relative to it) and refresh just those rectangles without a flash. After eight patches in a row the next one repaints the whole screen to clear ghosting.
+2. Apply that patch: download its changed rectangles, copy them into a copy of the frame kept on the reader (the kept frame itself stays as downloaded, since every patch is relative to it) and repaint without a flash.
 3. `GET /api/v1/device/<id>/frame` with `If-None-Match` set to the last frame's id. A 304 means the frame on screen is current. The heartbeat goes first because a patch still unfetched at this request counts as undelivered, and the server answers with the whole new frame instead.
-4. Otherwise download the frame. A packed frame is decoded into an 8-bit blit buffer; a PNG (what a colour reader gets) is decoded by KOReader's image stack into a colour buffer. Either is painted with a full refresh, the colour one flagged so the Kaleido colour waveform is used.
+4. Otherwise download the frame. A packed frame is decoded into an 8-bit blit buffer; a PNG (what a colour reader gets) is decoded by KOReader's image stack into a colour buffer. A greyscale frame over a dashboard already on screen is painted without a flash. The first frame gets a full refresh, and so does every colour one, flagged so the Kaleido colour waveform is used.
 5. Arm the next wake, drop Wi-Fi, suspend.
+
+After eight repaints without a flash, the next one that does not answer a touch or a key flashes the whole screen to clear ghosting.
 
 A patch is how Tesserae sends a small change to the page on screen (a clock, a few values): the frame id stays the same and only the changed rectangles travel, in the frame's own packing. Larger changes still arrive as a new frame. The device's "Update delivery" setting in Tesserae turns patches off.
 
@@ -74,7 +76,7 @@ The wire format for greyscale is the one Tesserae's ESP32 firmware paints: row m
 
 ```sh
 brew install luajit        # or apt-get install luajit
-luajit spec/run.lua        # 62 tests, no KOReader needed
+luajit spec/run.lua        # 67 tests, no KOReader needed
 ```
 
 `protocol.lua`, `frame.lua` and `wake.lua` are dependency free and tested under plain LuaJIT with KOReader's blit buffer stubbed. `main.lua` is the KOReader glue; its tests run it against stand-ins for the KOReader modules it uses (`spec/support/koreader.lua`). The KOReader emulator on a desktop is the quickest way to try the whole plugin; the sibling-module loader uses `dofile` on the plugin's own folder, so the folder can be symlinked into the emulator's `plugins/`.

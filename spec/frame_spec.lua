@@ -107,6 +107,24 @@ t.describe("to_blitbuffer", function()
     end)
 end)
 
+t.describe("frame_point", function()
+    local nw = 758
+
+    t.it("turns the corners of a landscape screen onto the portrait buffer", function()
+        -- Screen 1024 x 758, buffer 758 x 1024, turned by KOReader's rotation 1.
+        for _, p in ipairs({ { 0, 0, 757, 0 }, { 1023, 0, 757, 1023 }, { 1023, 757, 0, 1023 }, { 0, 757, 0, 0 } }) do
+            local bx, by = Frame.frame_point(p[1], p[2], 90, nw)
+            t.eq(bx, p[3], "x at " .. p[1] .. "," .. p[2])
+            t.eq(by, p[4], "y at " .. p[1] .. "," .. p[2])
+        end
+    end)
+
+    t.it("leaves an unturned frame alone", function()
+        local x, y = Frame.frame_point(6, 7, 0, nw)
+        t.eq(x, 6) t.eq(y, 7)
+    end)
+end)
+
 t.describe("apply_patch", function()
     -- 8 x 2 at 4 bpp: four bytes a row, every pixel black.
     local frame = string.rep("\0", 8)
