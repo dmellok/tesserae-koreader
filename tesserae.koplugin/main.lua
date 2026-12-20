@@ -119,18 +119,22 @@ function Tesserae:init()
     self.wake = Wake.new({ Device = Device, UIManager = UIManager, logger = logger, PluginShare = PluginShare })
     self.in_cycle = false
     self.last_error = nil
-    self.last_ok_at = self.settings.last_ok_at
     self.ca_bundle = self:findCaBundle()
     self.refresh_task = function() self:refresh(false) end
     if self.ui and self.ui.menu then self.ui.menu:registerToMainMenu(self) end
     if self.settings.enabled and self:isPaired() then
         -- A restart while the dashboard was on: take over the screen shortly
         -- after KOReader is up, on the reader's idle path.
-        UIManager:scheduleIn(3, function() self:start(false) end)
+        self.start_task = function() self:start(false) end
+        UIManager:scheduleIn(3, self.start_task)
     end
 end
 
 function Tesserae:onCloseWidget()
+    -- A Wi-Fi callback or timer of this instance can still fire later, next to
+    -- the instance KOReader made for the next view; the cycle checks this.
+    self.closed = true
+    if self.start_task then UIManager:unschedule(self.start_task) end
     self.wake:cancel()
     self.wake:release_awake()
     self:closeDashboard()
@@ -224,13 +228,16 @@ function Tesserae:httpRequest(req)
     return tonumber(status) or 0, table.concat(sink_table), lowered
 end
 
-function Tesserae:client()
+--- A protocol client for ``pairing`` (server_url, device_id, device_token),
+-- the current one by default.
+function Tesserae:client(pairing)
+    pairing = pairing or self.settings
     return Protocol.new({
-        base_url = self.settings.server_url,
+        base_url = pairing.server_url,
         http = function(req) return self:httpRequest(req) end,
         json = require("json"),
-        device_id = self.settings.device_id,
-        token = self.settings.device_token,
+        device_id = pairing.device_id,
+        token = pairing.device_token,
     })
 end
 
@@ -322,29 +329,31 @@ function Tesserae:pair(server, code)
         UIManager:show(InfoMessage:new{ text = T(_("This screen is %1 pixels wide, which Tesserae cannot pack. Rotate the screen and try again."), identity.panel_w) })
         return
     end
-    -- The token is kept until the new one arrives: Tesserae Cloud lets a
-    -- reader re-key its own id only when the request carries the current
-    -- token, and a failed attempt should leave the pairing that works.
+    -- Nothing is stored until the server accepts, so a failed attempt leaves
+    -- the pairing that works. Tesserae Cloud lets a reader re-key its own id
+    -- only when the request carries the current token; another server must
+    -- not see that token.
     local same_server = trim_url(server) == trim_url(self.settings.server_url)
-    self.settings.server_url = server
-    if not same_server then self.settings.device_token = nil end
-    self:saveSettings()
+    local candidate = { server_url = server, device_token = same_server and self.settings.device_token or nil }
     NetworkMgr:runWhenOnline(function()
         local busy = InfoMessage:new{ text = _("Pairing…") }
         UIManager:show(busy)
         UIManager:forceRePaint()
-        local client = self:client()
-        local result, err = client:register(code, identity)
+        local result, err = self:client(candidate):register(code, identity)
         UIManager:close(busy)
         if not result then
             self.last_error = err.message
             UIManager:show(InfoMessage:new{ text = T(_("Pairing failed: %1"), err.message), timeout = 8 })
             return
         end
+        self.settings.server_url = server
         self.settings.device_id = result.device_id
         self.settings.device_token = result.device_token
         self.settings.paired_at = os.time()
         self.settings.gamut = identity.gamut
+        -- The kept frame belongs to the pairing before this one.
+        self.settings.etag = nil
+        self:forgetCachedFrame()
         if type(result.config.sleep_interval_s) == "number" then
             self.settings.interval_s = math.max(MIN_INTERVAL_S, result.config.sleep_interval_s)
         end
@@ -399,6 +408,7 @@ end
 function Tesserae:stop()
     self.settings.enabled = false
     self:saveSettings()
+    if self.start_task then UIManager:unschedule(self.start_task) end
     self.wake:cancel()
     self.wake:release_awake()
     self.next_due_at = nil
@@ -407,14 +417,22 @@ function Tesserae:stop()
 end
 
 --- KOReader paints its own sleep screen over ours when the reader suspends.
--- "disable" keeps whatever is on the panel. The user's own choice is
--- remembered and put back when the dashboard is switched off.
+-- "disable" keeps whatever is on the panel, unless the sleep screen message is
+-- on too. The user's own choices are remembered and put back when the
+-- dashboard is switched off. The message is checked on its own because an
+-- earlier version held only the type.
 function Tesserae:holdSleepScreen()
-    if self.settings.sleep_screen_held then return end
-    self.settings.saved_screensaver_type = G_reader_settings:readSetting("screensaver_type")
-    self.settings.sleep_screen_held = true
-    G_reader_settings:saveSetting("screensaver_type", "disable")
-    self:saveSettings()
+    if not self.settings.sleep_screen_held then
+        self.settings.saved_screensaver_type = G_reader_settings:readSetting("screensaver_type")
+        self.settings.sleep_screen_held = true
+        G_reader_settings:saveSetting("screensaver_type", "disable")
+        self:saveSettings()
+    end
+    if self.settings.saved_screensaver_message == nil then
+        self.settings.saved_screensaver_message = G_reader_settings:isTrue("screensaver_show_message")
+        G_reader_settings:saveSetting("screensaver_show_message", false)
+        self:saveSettings()
+    end
 end
 
 function Tesserae:releaseSleepScreen()
@@ -423,6 +441,10 @@ function Tesserae:releaseSleepScreen()
         G_reader_settings:saveSetting("screensaver_type", self.settings.saved_screensaver_type)
     else
         G_reader_settings:delSetting("screensaver_type")
+    end
+    if self.settings.saved_screensaver_message ~= nil then
+        G_reader_settings:saveSetting("screensaver_show_message", self.settings.saved_screensaver_message)
+        self.settings.saved_screensaver_message = nil
     end
     self.settings.sleep_screen_held = nil
     self.settings.saved_screensaver_type = nil
@@ -471,7 +493,7 @@ function Tesserae:refresh(interactive, stroke, press)
         logger.info("Tesserae: refresh already in progress")
         return
     end
-    if not (self.settings.enabled and self:isPaired()) then return end
+    if self.closed or not (self.settings.enabled and self:isPaired()) then return end
     self.in_cycle = true
     self.wake:cancel()
     self.wake:kindle_hold(true)
@@ -481,6 +503,14 @@ function Tesserae:refresh(interactive, stroke, press)
     local watchdog
     local function run()
         UIManager:unschedule(watchdog)
+        -- Hidden while Wi-Fi was connecting. Hide leaves the cycle pending
+        -- rather than ending it, so that showing the dashboard again meanwhile
+        -- still gets this callback: KOReader refuses a second connection
+        -- attempt and would never call back for it.
+        if self.closed or not self.settings.enabled then
+            self:finishCycle()
+            return
+        end
         if gen ~= self.cycle_gen then
             -- Wi-Fi came up after the watchdog gave this cycle up. Nothing is
             -- running now, so use the connection rather than waste it.
@@ -541,7 +571,7 @@ function Tesserae:cycle(interactive, stroke, press)
     --
     -- Patches come in the packing of a grey frame; a colour reader gets PNG
     -- frames, so it does not ask for them.
-    local report = client:status({
+    local report, status_err = client:status({
         battery_pct = self:batteryPct(),
         fw_version = Protocol.VERSION,
         patches = self.settings.gamut ~= Protocol.COLOUR_GAMUT,
@@ -555,7 +585,14 @@ function Tesserae:cycle(interactive, stroke, press)
     if patched then step("patch") end
 
     -- The etag says "I already show this". Only true while our widget is up.
-    local frame, err = client:frame(self.dashboard and self.settings.etag or nil, stroke, press)
+    -- A heartbeat that never reached the server fails the cycle here: every
+    -- request blocks KOReader until it times out, and this one waits longest.
+    local frame, err
+    if report or status_err.status ~= 0 then
+        frame, err = client:frame(self.dashboard and self.settings.etag or nil, stroke, press)
+    else
+        err = status_err
+    end
     step("frame")
     if not frame then
         self.last_error = err.message
@@ -576,26 +613,22 @@ function Tesserae:cycle(interactive, stroke, press)
 
     if frame.state == "frame" then
         local path = self:framePath(frame.format)
-        -- Download beside the cached frame and swap it in only when the
-        -- download succeeded, so a failure leaves the last good frame intact.
+        -- Download beside the cached frame and swap it in only once it was
+        -- painted, so a failed download or a frame that cannot be decoded
+        -- leaves the last good frame, which the etag still names, intact.
         local part = path .. ".part"
         local ok_dl, dl_err = client:download(frame.url, part)
         step("download")
-        if ok_dl then
-            os.remove(path)
-            if not os.rename(part, path) then ok_dl, dl_err = nil, { message = _("the frame file could not be saved") } end
-        else
-            os.remove(part)
-        end
         if not ok_dl then
+            os.remove(part)
             self.last_error = dl_err.message
             if interactive then self:note(T(_("Tesserae: %1"), dl_err.message), 6) end
             self:finishCycle(RETRY_S, interactive)
             return
         end
-        local painted, paint_err = self:paintFile(path, frame)
+        local painted, paint_err = self:paintFile(part, frame)
         step("paint")
-        if painted then
+        if painted and os.rename(part, path) then
             self.settings.etag = frame.etag
             self.settings.last_frame = {
                 format = frame.format == "png" and "png" or "bin",
@@ -603,7 +636,17 @@ function Tesserae:cycle(interactive, stroke, press)
                 native_h = frame.native_h,
             }
             self.last_error = nil
+            self:saveSettings()
         else
+            os.remove(part)
+            if painted then
+                -- On screen but not on disk, where patches need it: ask for
+                -- the whole frame again next time.
+                paint_err = _("the frame file could not be saved")
+                self.settings.etag = nil
+                self:forgetCachedFrame()
+                self:saveSettings()
+            end
             self.last_error = paint_err
             if interactive then self:note(T(_("Tesserae: %1"), paint_err), 6) end
         end
@@ -634,18 +677,20 @@ function Tesserae:cycle(interactive, stroke, press)
     local next_s
     if report then
         if type(report.config.sleep_interval_s) == "number" then
-            self.settings.interval_s = math.max(MIN_INTERVAL_S, report.config.sleep_interval_s)
+            local interval_s = math.max(MIN_INTERVAL_S, report.config.sleep_interval_s)
+            if interval_s ~= self.settings.interval_s then
+                self.settings.interval_s = interval_s
+                self:saveSettings()
+            end
         end
         -- The answer's interval counts from the heartbeat, which runs before
         -- the frame request, its download and paint; take that time off so
         -- the wake still lands where the server meant it to.
         next_s = math.max(MIN_INTERVAL_S, Protocol.seconds_until_next(report, os.time(), MIN_INTERVAL_S) - (os.time() - status_at))
         self.last_ok_at = os.time()
-        self.settings.last_ok_at = self.last_ok_at
     else
         next_s = math.max(MIN_INTERVAL_S, self.settings.interval_s or RETRY_S)
     end
-    self:saveSettings()
     self:finishCycle(next_s, interactive)
 end
 
@@ -654,7 +699,7 @@ function Tesserae:finishCycle(next_s, interactive)
     self.in_cycle = false
     self.cycle_gen = (self.cycle_gen or 0) + 1
     self.wake:kindle_hold(false)
-    if not self.settings.enabled then return end
+    if self.closed or not self.settings.enabled then return end
     local mode = self.wake:mode(self.settings.sleep_between)
     -- Awake mode: put the holds back in case something cleared them since.
     if mode == "awake" then self.wake:hold_awake() end
@@ -662,7 +707,7 @@ function Tesserae:finishCycle(next_s, interactive)
     self.wake:schedule(next_s, self.refresh_task, mode)
     if self.settings.wifi_off_between and Device:hasWifiToggle() then
         NetworkMgr:turnOffWifi(function()
-            if mode == "rtc" and not interactive then self.wake:sleep_now() end
+            if mode == "rtc" and not interactive and self.settings.enabled and not self.closed then self.wake:sleep_now() end
         end)
     elseif mode == "rtc" and not interactive then
         self.wake:sleep_now()
@@ -779,7 +824,12 @@ function Tesserae:applyPatch(client, doc)
         return false
     end
     local painted, paint_err = self:paintFile(self:framePath(meta.format), meta, { seq = seq, rects = doc.rects, blob = blob })
-    if not painted then logger.warn("Tesserae: patch not applied:", paint_err) end
+    if not painted then
+        -- The server counts a fetched patch as delivered and would answer the
+        -- old frame's id with "unchanged"; without it the whole frame comes.
+        self.settings.etag = nil
+        logger.warn("Tesserae: patch not applied:", paint_err)
+    end
     return painted
 end
 
@@ -882,6 +932,7 @@ function Tesserae:onDashboardKey(key)
     -- The server drops a press whose id equals the last one it saw, so a
     -- retried request cannot step twice; the counter is kept across restarts.
     self.settings.button_seq = (tonumber(self.settings.button_seq) or 0) + 1
+    self:saveSettings()
     press.event_id = self.settings.button_seq
     self:refresh(true, nil, press)
 end
