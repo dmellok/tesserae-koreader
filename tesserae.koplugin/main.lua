@@ -77,6 +77,11 @@ local function trim_url(url)
     return (tostring(url or ""):gsub("/+$", ""))
 end
 
+-- KOReader loads this file once per run but calls init again for every file
+-- manager and book it opens. This stays true until the dashboard was first
+-- shown or hidden, so the start survives a book opened in its first seconds.
+local koreader_starting = true
+
 local Tesserae = WidgetContainer:extend{
     name = "tesserae",
     is_doc_only = false,
@@ -122,9 +127,11 @@ function Tesserae:init()
     self.ca_bundle = self:findCaBundle()
     self.refresh_task = function() self:refresh(false) end
     if self.ui and self.ui.menu then self.ui.menu:registerToMainMenu(self) end
-    if self.settings.enabled and self:isPaired() then
-        -- A restart while the dashboard was on: take over the screen shortly
-        -- after KOReader is up, on the reader's idle path.
+    koreader_starting = koreader_starting and self:isPaired()
+    if koreader_starting or (self.settings.enabled and self:isPaired()) then
+        -- A paired reader shows its dashboard whenever KOReader starts; Hide
+        -- lasts until the next start. Take over the screen shortly after
+        -- KOReader is up, on the reader's idle path.
         self.start_task = function() self:start(false) end
         UIManager:scheduleIn(3, self.start_task)
     end
@@ -387,6 +394,7 @@ function Tesserae:start(interactive)
         if interactive then self:showPairDialog() end
         return
     end
+    koreader_starting = false
     self.settings.enabled = true
     self:saveSettings()
     self:holdSleepScreen()
@@ -406,6 +414,7 @@ function Tesserae:start(interactive)
 end
 
 function Tesserae:stop()
+    koreader_starting = false
     self.settings.enabled = false
     self:saveSettings()
     if self.start_task then UIManager:unschedule(self.start_task) end
