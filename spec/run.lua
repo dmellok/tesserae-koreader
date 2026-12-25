@@ -25,7 +25,7 @@ package.preload["ffi/blitbuffer"] = function()
 end
 
 local t = require("spec.support.t")
-for _, spec in ipairs({ "spec/protocol_spec.lua", "spec/frame_spec.lua", "spec/wake_spec.lua" }) do
+for _, spec in ipairs({ "spec/protocol_spec.lua", "spec/frame_spec.lua", "spec/wake_spec.lua", "spec/main_spec.lua" }) do
     dofile(spec)
 end
 os.exit(t.report() and 0 or 1)

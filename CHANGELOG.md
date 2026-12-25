@@ -12,6 +12,13 @@
 - A touch is reported in the pixels of the frame as downloaded, with `touch_space=fb`, so the server maps it onto the dashboard through the rotation it packed the frame with. A dashboard turned against the panel (a landscape dashboard on a reader held in portrait) needs Tesserae 0.510.0 or later; an older server only hits the right control on an unrotated frame.
 - A touch is only reported while the frame on screen matches the screen orientation; a frame the plugin had to rotate gets a message instead.
 - Frame patches. A greyscale reader advertises overlay schema 2, and a small change to the page on screen (a clock, a few values) arrives as changed rectangles on the frame it holds: the plugin copies them into a copy of the frame kept on disk, which stays as downloaded because every patch is relative to it, and refreshes only those rectangles, without the full-screen flash. The heartbeat now goes before the frame request, because a patch still unfetched at that request counts as undelivered and the server sends the whole frame instead. After eight patches in a row the next one repaints the whole screen. Colour readers do not ask for patches.
+- Hiding the dashboard while Wi-Fi is still connecting keeps it hidden, and a file manager or book view KOReader has closed no longer starts the dashboard or a refresh later.
+- Settings are written to the reader's storage only when they change, not on every refresh. After a KOReader restart the Status screen shows no last check-in until the first one.
+- When the server cannot be reached the refresh ends after the first failed request. It used to send the frame request as well, which kept KOReader frozen for up to 75 s more.
+- A downloaded frame replaces the kept one only once it was painted, so a damaged frame no longer wipes the last good one, and a patch that cannot be applied is followed by the whole frame.
+- A failed attempt to pair with another server leaves the working pairing as it was.
+- KOReader's sleep screen message no longer covers the dashboard when the reader is put to sleep. It comes back, like the sleep screen, when the dashboard is hidden.
+- Pairing again forgets the kept frame, so a reader moved to another server does not show the old dashboard.
 - Each completed refresh logs one line with the time each step finished (status, patch, frame, download, paint) and whether a touch, a manual refresh or the timer started it, to tell server time from reader time.
 
 ## 0.3.0 (2026-10-04)
