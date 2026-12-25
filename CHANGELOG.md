@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-26)
 
 - A dashboard that stays awake between refreshes now stays awake. A refresh is not user input, so three things could still put the reader to sleep under it. On a Kindle the power daemon started its screen saver ten minutes after each refresh, because the plugin cleared `preventScreenSaver` at the end of every refresh, which also switched off KOReader's own Keep alive. And on any reader KOReader's Auto power save suspended it once its timeout had passed since the last touch, 24 hours at most. While the dashboard is up in awake mode the plugin now holds the Kindle's screen saver off and pauses Auto power save, the way Keep alive does, and puts both back as they were when the dashboard is hidden. Keep alive shows as ticked in KOReader's menu meanwhile. (#6)
 - When KOReader has no hardware wake on the reader, so that Sleep between refreshes is greyed out, the log says why at start: on a Kindle, whether the device supports the screen saver and whether the power daemon's lipc handle opened. (#7)
