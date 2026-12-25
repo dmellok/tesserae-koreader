@@ -59,9 +59,9 @@ local RETRY_S = 300
 -- up. KOReader's own connectivity check stops after 45 s without calling us
 -- back, and a busy network manager never calls back at all.
 local WIFI_WAIT_S = 90
--- Partial refreshes leave ghosting behind; after this many patches in a row
--- the next one repaints the whole screen. The figure is the server's own
--- guidance for patch clients.
+-- Partial refreshes leave ghosting behind; after this many in a row the next
+-- one that does not answer a touch or a key repaints the whole screen. The
+-- figure is the server's own guidance for patch clients.
 local PARTIALS_BEFORE_FULL = 8
 
 -- Candidate CA bundles: KOReader ships one under its data directory on every
@@ -567,7 +567,7 @@ function Tesserae:cycle(interactive, stroke, press)
     -- The heartbeat goes first because it carries the patch for the frame on
     -- screen. A patch whose blob is still unfetched when the frame request
     -- arrives counts as undelivered, and the server answers that request with
-    -- the whole new frame and a full repaint instead.
+    -- the whole new frame instead.
     --
     -- Patches come in the packing of a grey frame; a colour reader gets PNG
     -- frames, so it does not ask for them.
@@ -626,7 +626,7 @@ function Tesserae:cycle(interactive, stroke, press)
             self:finishCycle(RETRY_S, interactive)
             return
         end
-        local painted, paint_err = self:paintFile(part, frame)
+        local painted, paint_err = self:paintFile(part, frame, nil, stroke ~= nil or press ~= nil)
         step("paint")
         if painted and os.rename(part, path) then
             self.settings.etag = frame.etag
@@ -659,7 +659,17 @@ function Tesserae:cycle(interactive, stroke, press)
         -- The etag is only sent while the dashboard is up, so the frame is
         -- already on screen. Should the widget have gone meanwhile, repaint
         -- from the cache, or ask for the pixels again next time.
-        if not self.dashboard and not self:paintCachedFrame() then self.settings.etag = nil end
+        if not self.dashboard then
+            if not self:paintCachedFrame() then self.settings.etag = nil end
+        elseif not (stroke or press) and (self.partial_refreshes or 0) >= PARTIALS_BEFORE_FULL then
+            -- Nothing new to paint, but the flash that clears ghosting is
+            -- due and paintFile, which gives it, does not run for this
+            -- answer. Refresh what is on screen in full, a patch included,
+            -- so that a timed refresh or Refresh now clears the ghosting
+            -- on a dashboard that has stopped changing too.
+            self.partial_refreshes = 0
+            UIManager:setDirty(self.dashboard, "full")
+        end
     elseif frame.state == "empty" then
         self.last_error = frame.reason
         if interactive then
@@ -747,10 +757,13 @@ end
 -- their luminance. Anything else is a packed frame.
 --
 -- ``patch`` = {seq, rects, blob} paints a packed frame with that patch copied
--- in and refreshes only the rectangles it, or the patch before it, changed
--- (see applyPatch). Any paint without one is a whole frame and forgets the
+-- in (see applyPatch). Any paint without one is a whole frame and forgets the
 -- applied patch, so the next patch for it is applied again.
-function Tesserae:paintFile(path, frame, patch)
+--
+-- Over a dashboard already on screen the paint does not flash, see
+-- showDashboard. ``touch`` marks the answer to a touch or a key, which never
+-- flashes: the repaint that clears ghosting waits for the next refresh.
+function Tesserae:paintFile(path, frame, patch, touch)
     local sw, sh = Screen:getWidth(), Screen:getHeight()
     local f = io.open(path, "rb")
     if not f then return false, _("the frame file could not be read") end
@@ -758,7 +771,6 @@ function Tesserae:paintFile(path, frame, patch)
     f:close()
     local bb
     local colour = false
-    local refresh_rects
     if frame.format == "png" or Frame.is_png(bytes) then
         bb = RenderImage:renderImageData(bytes, #bytes, false, sw, sh)
         if not bb then return false, _("the PNG could not be decoded") end
@@ -774,20 +786,12 @@ function Tesserae:paintFile(path, frame, patch)
         end
         bb, err = Frame.to_blitbuffer(bytes, nw, nh, rotate)
         if not bb then return false, err end
-        -- Patch rectangles are in the packed frame's pixels, which are the
-        -- screen's only while the frame is painted unrotated at screen size;
-        -- a frame of any other size is rotated or scaled onto the screen.
-        if patch and nw == sw and nh == sh and (self.partial_refreshes or 0) < PARTIALS_BEFORE_FULL then
-            refresh_rects = {}
-            for _, r in ipairs(self.patch_rects or {}) do refresh_rects[#refresh_rects + 1] = r end
-            for _, r in ipairs(patch.rects) do refresh_rects[#refresh_rects + 1] = r end
-        end
     end
-    self.partial_refreshes = refresh_rects and (self.partial_refreshes or 0) + 1 or 0
+    local partial = self.dashboard and not colour and (touch or (self.partial_refreshes or 0) < PARTIALS_BEFORE_FULL)
+    self.partial_refreshes = partial and (self.partial_refreshes or 0) + 1 or 0
     self.patch_seq = patch and patch.seq or nil
-    self.patch_rects = patch and patch.rects or nil
     self.last_frame_colour = colour
-    self:showDashboard(bb, sw, sh, colour, refresh_rects)
+    self:showDashboard(bb, sw, sh, colour, partial)
     return true
 end
 
@@ -833,7 +837,7 @@ function Tesserae:applyPatch(client, doc)
     return painted
 end
 
-function Tesserae:showDashboard(bb, sw, sh, colour, refresh_rects)
+function Tesserae:showDashboard(bb, sw, sh, colour, partial)
     local image = ImageWidget:new{
         image = bb,
         image_disposable = true,
@@ -870,13 +874,15 @@ function Tesserae:showDashboard(bb, sw, sh, colour, refresh_rects)
     -- Neither show nor close enqueues a screen refresh without a refresh
     -- type, so the refreshes below are the only ones this paint causes.
     UIManager:show(self.dashboard)
-    if refresh_rects then
-        -- A patch changes a few rectangles; refresh just those, without a
-        -- flash. "ui", not "partial": KOReader counts every "partial" toward
-        -- its own flashing promotion, which would fight PARTIALS_BEFORE_FULL.
-        for _, r in ipairs(refresh_rects) do
-            UIManager:setDirty(self.dashboard, "ui", Geom:new{ x = r.x, y = r.y, w = r.w, h = r.h })
-        end
+    if partial then
+        -- One flashless refresh of the whole screen: the e-ink controller
+        -- moves only the pixels that changed. Refreshing just the changed
+        -- rectangles would leave anything else that differs on the glass (a
+        -- dialog the paint covered, a rectangle the driver dropped) there
+        -- until the next full repaint. "ui", not "partial": KOReader counts
+        -- every "partial" toward its own flashing promotion, which would
+        -- fight PARTIALS_BEFORE_FULL.
+        UIManager:setDirty(self.dashboard, "ui")
     else
         -- A full refresh clears ghosting from whatever the reader showed before.
         UIManager:setDirty(self.dashboard, "full", nil, colour or nil)
@@ -896,26 +902,29 @@ end
 -- The protocol takes the stroke in the served frame's pixel space, the packed
 -- buffer as downloaded; mapping it into the dashboard's layout is the
 -- server's job, since the server chose the rotation. KOReader gives gesture
--- positions in the screen's current orientation, which is that pixel space
--- only while the buffer was painted unrotated, at screen size.
+-- positions in the screen's current orientation, so a stroke on a frame the
+-- plugin turned onto the screen is turned back into the buffer's pixels. Only
+-- a packed frame is turned; a PNG of another size is scaled onto the screen.
 function Tesserae:onDashboardTouch(pos, end_pos)
-    local meta = self.settings.last_frame
-    if not (type(meta) == "table" and meta.native_w == Screen:getWidth() and meta.native_h == Screen:getHeight()) then
-        -- ponytail: a frame packed transposed (Frame.rotation_for = 90) gets no
-        -- touch; map the stroke back through that rotation if such a panel needs it.
-        self:note(_("Tesserae: touch works only while the frame matches the screen orientation."), 4)
+    local meta = type(self.settings.last_frame) == "table" and self.settings.last_frame or {}
+    local sw, sh = Screen:getWidth(), Screen:getHeight()
+    local nw, nh = meta.native_w, meta.native_h
+    local rotate = Frame.rotation_for(nw, nh, sw, sh)
+    if not ((nw == sw and nh == sh) or (rotate == 90 and meta.format == "bin")) then
+        self:note(_("Tesserae: touch works only while the frame matches the screen size."), 4)
         return
     end
+    -- KOReader can report a touch on the far edge one past the last pixel.
+    local function clamp(v, size) return math.max(0, math.min(math.floor(v), size - 1)) end
+    local x0, y0 = Frame.frame_point(clamp(pos.x, sw), clamp(pos.y, sh), rotate, nw)
+    local x1, y1 = Frame.frame_point(clamp(end_pos.x, sw), clamp(end_pos.y, sh), rotate, nw)
     -- A touch runs as an interactive refresh, like Refresh now: the reader is
     -- not put to sleep right after it, and the repaint of a page, rotation or
     -- widget action comes back on the touch's own request. A Home Assistant
     -- action, which the server repaints a few seconds later, shows on the next
     -- refresh. ponytail: a touch while a refresh is running is dropped by
     -- refresh(); queue it if taps go missing in practice.
-    self:refresh(true, {
-        x0 = math.floor(pos.x), y0 = math.floor(pos.y),
-        x1 = math.floor(end_pos.x), y1 = math.floor(end_pos.y),
-    })
+    self:refresh(true, { x0 = x0, y0 = y0, x1 = x1, y1 = y1 })
 end
 
 --- A physical key on the dashboard. A page-turn key is reported to the
@@ -942,7 +951,13 @@ function Tesserae:showDashboardMenu()
     dialog = ButtonDialog:new{
         buttons = {
             {
-                { text = _("Refresh now"), callback = function() UIManager:close(dialog) self:refresh(true) end },
+                { text = _("Refresh now"), callback = function()
+                    UIManager:close(dialog)
+                    -- Closing flashes the dialog's area. Let that reach the
+                    -- screen first, or KOReader merges it with the dashboard's
+                    -- refresh into one flash of the whole screen.
+                    UIManager:tickAfterNext(function() self:refresh(true) end)
+                end },
                 { text = _("Status"), callback = function() UIManager:close(dialog) self:showStatus() end },
             },
             {

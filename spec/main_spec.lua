@@ -1,5 +1,5 @@
 -- main.lua against stand-ins for KOReader: what survives a hide, a closed
--- view or a failed step.
+-- view or a failed step, and which repaints flash.
 local t = require("spec.support.t")
 local json = require("spec.support.json")
 local k = require("spec.support.koreader")
@@ -144,16 +144,61 @@ t.describe("starting and hiding", function()
     end)
 end)
 
+t.describe("repaints", function()
+    t.it("flash first and after eight others, but never on a touch", function()
+        local view = showing()
+        for _ = 1, 8 do view:paintFile(KEPT, view.settings.last_frame) end
+        view:paintFile(KEPT, view.settings.last_frame, nil, true)
+        view:paintFile(KEPT, view.settings.last_frame)
+        t.eq(table.concat(k.refreshes, " "), "full" .. string.rep(" ui", 9) .. " full")
+    end)
+
+    t.it("flash on an unchanged refresh once eight went without, but not on an unchanged touch", function()
+        local view = showing()
+        for _ = 1, 8 do view:paintFile(KEPT, view.settings.last_frame) end
+        k.refreshes = {}
+        refresh(view, { x0 = 0, y0 = 0, x1 = 0, y1 = 0 })
+        t.eq(#k.refreshes, 0)
+        refresh(view)
+        t.eq(table.concat(k.refreshes, " "), "full")
+        t.eq(view.partial_refreshes, 0)
+        refresh(view)
+        t.eq(table.concat(k.refreshes, " "), "full")
+    end)
+end)
+
+t.describe("touch", function()
+    local function reported(frame, from, to)
+        local view = showing()
+        local stroke
+        view.refresh = function(_, _, s) stroke = s end
+        view.settings.last_frame = frame
+        view:onDashboardTouch(from, to)
+        return stroke and table.concat({ stroke.x0, stroke.y0, stroke.x1, stroke.y1 }, ",")
+    end
+
+    t.it("stays inside a turned frame at the screen's far edge", function()
+        t.eq(reported({ format = "bin", native_w = 4, native_h = 8 }, { x = 8, y = 4 }, { x = -1, y = 0 }), "0,7,3,0")
+    end)
+
+    t.it("is not turned for a PNG, which is scaled instead", function()
+        t.eq(reported({ format = "png", native_w = 4, native_h = 8 }, { x = 1, y = 1 }, { x = 1, y = 1 }), nil)
+        t.eq(reported({ format = "png", native_w = 8, native_h = 4 }, { x = 5, y = 3 }, { x = 5, y = 3 }), "5,3,5,3")
+    end)
+end)
+
 t.describe("page-turn keys", function()
-    t.it("count on across restarts", function()
+    t.it("count on across restarts, and their answer does not flash", function()
         local view, srv = showing()
+        for _ = 1, 8 do view:paintFile(KEPT, view.settings.last_frame) end
         local before = k.flushes
-        k.requests = {}
+        k.requests, k.refreshes = {}, {}
         srv.bytes, srv.id = FRAME_B, "b"
         view.dashboard.onKeyPress(nil, { key = "RPgFwd" })
         t.eq(k.flushes, before + 1)
         k.wifi_up()
         t.truthy(k.requests[2].url:find("button=right&button_key=rpgfwd&button_event_id=1", 1, true))
+        t.eq(table.concat(k.refreshes, " "), "ui")
     end)
 end)
 
