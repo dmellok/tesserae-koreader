@@ -28,7 +28,7 @@ If KOReader's TRMNL plugin is also installed and set to auto-refresh, disable on
 3. Back in Tesserae the reader appears as a panel. Assign it a dashboard.
 4. On the reader: **Tools › Tesserae › Show dashboard**.
 
-Long-press the dashboard at any time for Refresh now, Status, and Hide dashboard. On a reader without a touch screen, press Home, Menu or Back.
+Long-press the dashboard at any time for Refresh now, Status, and Hide dashboard. On a reader without a touch screen, press Home, Menu or Back. A hidden dashboard stays hidden across KOReader restarts, unless Show dashboard when KOReader starts is on.
 
 On a reader with page-turn keys (a Kindle 4, a Kobo Libra or Sage) the forward key shows the next dashboard of the panel's lineup and the back key the previous one; Left and Right on a five-way pad do the same. To give a key another action, such as a fixed dashboard, edit the panel's button map on its device page in Tesserae: the buttons are `left` and `right`, and a single key can be bound by its own name (`lpgback`, `lpgfwd`, `rpgback`, `rpgfwd`). Each press is a refresh, so with Wi-Fi turned off between refreshes it takes a few seconds, and a reader that is asleep has to be woken first.
 
@@ -42,6 +42,7 @@ All under **Tools › Tesserae**.
 |---|---|---|
 | Sleep between refreshes | on | Uses the hardware alarm when KOReader exposes one on this reader. Greyed out when it does not; the reader then stays awake and refreshes by timer. |
 | Turn Wi-Fi off between refreshes | on | Saves most of the power on readers that stay awake. |
+| Show dashboard when KOReader starts | off | A paired reader shows the dashboard at every KOReader start, even after Hide dashboard, which then lasts until the next start. When off, a hidden dashboard stays hidden until it is shown again. |
 | Verify TLS certificates | on | Off only for a self-hosted server with a self-signed certificate. |
 
 The refresh interval is set in Tesserae, per panel, and picked up on the next check-in. A lineup step or quiet hours can pull a wake forward or push it back; the reader follows the server's answer.
@@ -76,7 +77,7 @@ The wire format for greyscale is the one Tesserae's ESP32 firmware paints: row m
 
 ```sh
 brew install luajit        # or apt-get install luajit
-luajit spec/run.lua        # 68 tests, no KOReader needed
+luajit spec/run.lua        # 70 tests, no KOReader needed
 ```
 
 `protocol.lua`, `frame.lua` and `wake.lua` are dependency free and tested under plain LuaJIT with KOReader's blit buffer stubbed. `main.lua` is the KOReader glue; its tests run it against stand-ins for the KOReader modules it uses (`spec/support/koreader.lua`). The KOReader emulator on a desktop is the quickest way to try the whole plugin; the sibling-module loader uses `dofile` on the plugin's own folder, so the folder can be symlinked into the emulator's `plugins/`.

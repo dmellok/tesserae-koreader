@@ -77,6 +77,12 @@ local function trim_url(url)
     return (tostring(url or ""):gsub("/+$", ""))
 end
 
+-- KOReader loads this file once per run but calls init again for every file
+-- manager and book it opens. With "Show dashboard when KOReader starts" on,
+-- this stays true until the dashboard was first shown or hidden, so the start
+-- survives a book opened in its first seconds.
+local koreader_starting = true
+
 local Tesserae = WidgetContainer:extend{
     name = "tesserae",
     is_doc_only = false,
@@ -94,6 +100,7 @@ function Tesserae:loadSettings()
     if s.sleep_between == nil then s.sleep_between = true end
     if s.wifi_off_between == nil then s.wifi_off_between = true end
     if s.tls_verify == nil then s.tls_verify = true end
+    if s.show_on_start == nil then s.show_on_start = false end
     if s.interval_s == nil then s.interval_s = 900 end
     if not s.install_suffix then
         math.randomseed(os.time() + math.floor((os.clock() * 1000) % 1000))
@@ -122,9 +129,12 @@ function Tesserae:init()
     self.ca_bundle = self:findCaBundle()
     self.refresh_task = function() self:refresh(false) end
     if self.ui and self.ui.menu then self.ui.menu:registerToMainMenu(self) end
-    if self.settings.enabled and self:isPaired() then
-        -- A restart while the dashboard was on: take over the screen shortly
-        -- after KOReader is up, on the reader's idle path.
+    koreader_starting = koreader_starting and self.settings.show_on_start and self:isPaired()
+    if koreader_starting or (self.settings.enabled and self:isPaired()) then
+        -- A restart while the dashboard was on, or, with "Show dashboard when
+        -- KOReader starts" on, any start of a paired reader, where Hide only
+        -- lasts until the next start. Take over the screen shortly after
+        -- KOReader is up, on the reader's idle path.
         self.start_task = function() self:start(false) end
         UIManager:scheduleIn(3, self.start_task)
     end
@@ -387,6 +397,7 @@ function Tesserae:start(interactive)
         if interactive then self:showPairDialog() end
         return
     end
+    koreader_starting = false
     self.settings.enabled = true
     self:saveSettings()
     self:holdSleepScreen()
@@ -406,6 +417,7 @@ function Tesserae:start(interactive)
 end
 
 function Tesserae:stop()
+    koreader_starting = false
     self.settings.enabled = false
     self:saveSettings()
     if self.start_task then UIManager:unschedule(self.start_task) end
@@ -1062,6 +1074,15 @@ function Tesserae:addToMainMenu(menu_items)
                 enabled_func = function() return Device:hasWifiToggle() end,
                 callback = function()
                     self.settings.wifi_off_between = not self.settings.wifi_off_between
+                    self:saveSettings()
+                end,
+            },
+            {
+                text = _("Show dashboard when KOReader starts"),
+                help_text = _("Show the dashboard every time KOReader starts, even after Hide dashboard. When off, a hidden dashboard stays hidden until you show it again."),
+                checked_func = function() return self.settings.show_on_start end,
+                callback = function()
+                    self.settings.show_on_start = not self.settings.show_on_start
                     self:saveSettings()
                 end,
             },
