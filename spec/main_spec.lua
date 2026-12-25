@@ -158,6 +158,19 @@ t.describe("repaints", function()
         view:paintFile(KEPT, view.settings.last_frame)
         t.eq(table.concat(k.refreshes, " "), "full" .. string.rep(" ui", 9) .. " full")
     end)
+
+    t.it("flash on an unchanged refresh once eight went without, but not on an unchanged touch", function()
+        local view = showing()
+        for _ = 1, 8 do view:paintFile(KEPT, view.settings.last_frame) end
+        k.refreshes = {}
+        refresh(view, { x0 = 0, y0 = 0, x1 = 0, y1 = 0 })
+        t.eq(#k.refreshes, 0)
+        refresh(view)
+        t.eq(table.concat(k.refreshes, " "), "full")
+        t.eq(view.partial_refreshes, 0)
+        refresh(view)
+        t.eq(table.concat(k.refreshes, " "), "full")
+    end)
 end)
 
 t.describe("touch", function()

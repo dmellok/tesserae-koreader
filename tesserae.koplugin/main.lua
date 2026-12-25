@@ -668,7 +668,17 @@ function Tesserae:cycle(interactive, stroke, press)
         -- The etag is only sent while the dashboard is up, so the frame is
         -- already on screen. Should the widget have gone meanwhile, repaint
         -- from the cache, or ask for the pixels again next time.
-        if not self.dashboard and not self:paintCachedFrame() then self.settings.etag = nil end
+        if not self.dashboard then
+            if not self:paintCachedFrame() then self.settings.etag = nil end
+        elseif not (stroke or press) and (self.partial_refreshes or 0) >= PARTIALS_BEFORE_FULL then
+            -- Nothing new to paint, but the flash that clears ghosting is
+            -- due and paintFile, which gives it, does not run for this
+            -- answer. Refresh what is on screen in full, a patch included,
+            -- so that a timed refresh or Refresh now clears the ghosting
+            -- on a dashboard that has stopped changing too.
+            self.partial_refreshes = 0
+            UIManager:setDirty(self.dashboard, "full")
+        end
     elseif frame.state == "empty" then
         self.last_error = frame.reason
         if interactive then
