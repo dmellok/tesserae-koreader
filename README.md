@@ -66,7 +66,7 @@ Each wake:
 4. Otherwise download the frame. A packed frame is decoded into an 8-bit blit buffer; a PNG (what a colour reader gets) is decoded by KOReader's image stack into a colour buffer. A greyscale frame over a dashboard already on screen is painted without a flash. The first frame gets a full refresh, and so does every colour one, flagged so the Kaleido colour waveform is used.
 5. Arm the next wake, drop Wi-Fi, suspend.
 
-After eight repaints without a flash, the next one that does not answer a touch or a key flashes the whole screen to clear ghosting.
+After eight repaints without a flash, the next refresh that does not answer a touch or a key flashes the whole screen to clear ghosting, whether or not the dashboard changed.
 
 A patch is how Tesserae sends a small change to the page on screen (a clock, a few values): the frame id stays the same and only the changed rectangles travel, in the frame's own packing. Larger changes still arrive as a new frame. The device's "Update delivery" setting in Tesserae turns patches off.
 
@@ -76,7 +76,7 @@ The wire format for greyscale is the one Tesserae's ESP32 firmware paints: row m
 
 ```sh
 brew install luajit        # or apt-get install luajit
-luajit spec/run.lua        # 67 tests, no KOReader needed
+luajit spec/run.lua        # 68 tests, no KOReader needed
 ```
 
 `protocol.lua`, `frame.lua` and `wake.lua` are dependency free and tested under plain LuaJIT with KOReader's blit buffer stubbed. `main.lua` is the KOReader glue; its tests run it against stand-ins for the KOReader modules it uses (`spec/support/koreader.lua`). The KOReader emulator on a desktop is the quickest way to try the whole plugin; the sibling-module loader uses `dofile` on the plugin's own folder, so the folder can be symlinked into the emulator's `plugins/`.
